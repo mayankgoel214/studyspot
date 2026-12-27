@@ -4,8 +4,10 @@ import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
-import { slotToISO } from "@/lib/domain";
+import { getCurrentUser } from "@/lib/auth";
+import { db } from "@/lib/db";
+import { bookingSlots } from "@/lib/domain";
+import { ensureProfile } from "@/lib/queries";
 import { checkReportLimit, visitorKeyFrom } from "@/lib/rate-limit";
 
 const ReportSchema = z.object({
@@ -20,7 +22,7 @@ const ReportSchema = z.object({
  * this room busy right now" is how a crowdsourced product ends up with no
  * crowd, and it is why the deployed app was unusable to anyone who was not
  * already a user. A signed-in report carries its author; a signed-out one
- * carries none, and row-level security allows exactly those two shapes.
+ * carries none.
  */
 export async function submitReport(formData: FormData) {
   const parsed = ReportSchema.safeParse({
@@ -37,17 +39,16 @@ export async function submitReport(formData: FormData) {
     };
   }
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  const { error } = await supabase.from("reports").insert({
-    spot_id: parsed.data.spot_id,
-    user_id: user?.id ?? null,
-    status: parsed.data.status,
-  });
-  if (error) return { ok: false, error: error.message };
+  try {
+    const user = await getCurrentUser();
+    if (user) await ensureProfile(user);
+    await db()`
+      insert into reports (spot_id, user_id, status)
+      values (${parsed.data.spot_id}, ${user?.id ?? null}, ${parsed.data.status})`;
+  } catch (error) {
+    console.error("[report] not saved:", error);
+    return { ok: false, error: "Your report didn't go through. Try again in a moment." };
+  }
 
   revalidatePath(`/app/spot/${parsed.data.spot_id}`);
   revalidatePath("/app");
@@ -60,92 +61,71 @@ export async function toggleSaved(formData: FormData) {
   const parsed = SaveSchema.safeParse({ spot_id: formData.get("spot_id") });
   if (!parsed.success) return { ok: false, error: "Invalid spot" };
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getCurrentUser();
   if (!user) return { ok: false, error: "Not signed in" };
 
-  const { data: existing } = await supabase
-    .from("saved_spots")
-    .select("spot_id")
-    .eq("user_id", user.id)
-    .eq("spot_id", parsed.data.spot_id)
-    .maybeSingle();
-
-  if (existing) {
-    await supabase
-      .from("saved_spots")
-      .delete()
-      .eq("user_id", user.id)
-      .eq("spot_id", parsed.data.spot_id);
-  } else {
-    await supabase
-      .from("saved_spots")
-      .insert({ user_id: user.id, spot_id: parsed.data.spot_id });
+  const { spot_id } = parsed.data;
+  let saved: boolean;
+  try {
+    await ensureProfile(user);
+    const removed = await db()`
+      delete from saved_spots where user_id = ${user.id} and spot_id = ${spot_id} returning spot_id`;
+    saved = removed.length === 0;
+    if (saved) {
+      await db()`
+        insert into saved_spots (user_id, spot_id) values (${user.id}, ${spot_id}) on conflict do nothing`;
+    }
+  } catch (error) {
+    console.error("[save] not changed:", error);
+    return { ok: false, error: "Couldn't save that spot" };
   }
 
   revalidatePath(`/app/spot/${parsed.data.spot_id}`);
   revalidatePath("/app/saved");
-  return { ok: true, saved: !existing };
+  return { ok: true, saved };
 }
 
 const BookingSchema = z.object({
   spot_id: z.string(),
   room_id: z.string(),
-  time_slot: z.string(),
+  starts_at: z.string(),
   duration_min: z.coerce.number().int().min(15).max(240),
 });
 
-export async function createBooking(formData: FormData) {
-  const parsed = BookingSchema.safeParse({
-    spot_id: formData.get("spot_id"),
-    room_id: formData.get("room_id"),
-    time_slot: formData.get("time_slot"),
-    duration_min: formData.get("duration_min"),
-  });
-  if (!parsed.success) {
-    return { ok: false, error: "Missing booking details" };
-  }
+// Postgres's code for a row that breaks bookings_no_overlap.
+const EXCLUSION_VIOLATION = "23P01";
 
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+export async function createBooking(formData: FormData) {
+  const parsed = BookingSchema.safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { ok: false, error: "Missing booking details" };
+  const { spot_id, room_id, starts_at, duration_min } = parsed.data;
+
+  const user = await getCurrentUser();
   if (!user) return { ok: false, error: "Not signed in" };
 
-  const startsAt = slotToISO(parsed.data.time_slot);
-
-  // Conflict check via DB function
-  const { data: conflict } = await supabase.rpc("has_booking_conflict", {
-    p_room_id: parsed.data.room_id,
-    p_starts_at: startsAt,
-    p_duration_min: parsed.data.duration_min,
-  });
-  if (conflict) {
-    return {
-      ok: false,
-      error: "That time slot was just taken — pick another.",
-    };
+  if (!bookingSlots().some((slot) => slot.startsAt === starts_at)) {
+    return { ok: false, error: "That start time has passed. Go back and pick another." };
   }
 
-  const { data: booking, error } = await supabase
-    .from("bookings")
-    .insert({
-      user_id: user.id,
-      spot_id: parsed.data.spot_id,
-      room_id: parsed.data.room_id,
-      starts_at: startsAt,
-      duration_min: parsed.data.duration_min,
-      status: "upcoming",
-    })
-    .select("id")
-    .single();
-
-  if (error || !booking) {
-    return { ok: false, error: error?.message ?? "Booking failed" };
+  let bookingId: string | undefined;
+  try {
+    await ensureProfile(user);
+    const [booking] = await db()`
+      insert into bookings (user_id, spot_id, room_id, starts_at, ends_at)
+      select ${user.id}, spot_id, id, ${starts_at}::timestamptz,
+             ${starts_at}::timestamptz + make_interval(mins => ${duration_min}::int)
+      from rooms where id = ${room_id} and spot_id = ${spot_id}
+      returning id`;
+    bookingId = booking?.id;
+  } catch (error) {
+    if ((error as { code?: string }).code === EXCLUSION_VIOLATION) {
+      return { ok: false, error: "Someone has that room for part of that time. Pick another time or a shorter stay." };
+    }
+    console.error("[booking] not saved:", error);
+    return { ok: false, error: "The booking didn't go through. Try again in a moment." };
   }
+  if (!bookingId) return { ok: false, error: "That room doesn't exist." };
 
   revalidatePath("/app/bookings");
-  redirect(`/app/spot/${parsed.data.spot_id}/booked?id=${booking.id}`);
+  redirect(`/app/spot/${spot_id}/booked?id=${bookingId}`);
 }

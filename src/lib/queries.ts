@@ -1,40 +1,22 @@
-import { createClient } from "@/lib/supabase/server";
+import "server-only";
+import { cache } from "react";
+import { getCurrentUser, type CurrentUser } from "@/lib/auth";
 import { CAMPUS_ROOMS, CAMPUS_SPOTS } from "@/lib/campus";
+import { db } from "@/lib/db";
 import {
   computeOccupancy,
+  type BusyPeriod,
   type ProfileRow,
-  type ReportRow,
-  type ReportStatus,
   type ReportWithProfile,
   type RoomRow,
-  type SpotAmenities,
   type SpotComputed,
   type SpotRow,
-  REPORT_WINDOW_MIN,
 } from "@/lib/domain";
 
-const RECENT_WINDOW_HOURS = 1;
-
-type RawSpot = {
-  id: string;
-  name: string;
-  type: string;
-  initial: string;
-  walk_min: number;
-  hours: string;
-  open_now: boolean;
-  description: string;
-  amenities: unknown;
-  pos: unknown;
-  has_group_rooms: boolean;
-};
-
-function castSpot(raw: RawSpot): SpotRow {
-  return {
-    ...raw,
-    amenities: raw.amenities as SpotAmenities,
-    pos: raw.pos as { x: number; y: number },
-  };
+// The database driver returns timestamps as Date objects. The app passes them
+// around as ISO strings, so queries that select one go through toISO.
+function toISO(at: Date): string {
+  return at.toISOString();
 }
 
 /** A built-in spot. Nothing is known about how busy it is, and it says so. */
@@ -42,8 +24,44 @@ function withoutReports(spot: SpotRow): SpotComputed {
   return { ...spot, occPct: null, reportCount: 0, lastReport: null, recentReports: [] };
 }
 
-function logFallback(where: string, reason: string) {
-  console.error(`[${where}] showing built-in spots, live reports are off: ${reason}`);
+function logFallback(where: string, reason: unknown) {
+  console.error(`[${where}] showing built-in spots, live reports are off:`, reason);
+}
+
+function withReports(spot: SpotRow, reports: ReportWithProfile[]): SpotComputed {
+  const { occPct, recent } = computeOccupancy(reports);
+  return {
+    ...spot,
+    occPct,
+    reportCount: recent.length,
+    lastReport: reports[0] ?? null,
+    recentReports: reports.slice(0, 6),
+  };
+}
+
+/** The last hour of reports for the given spots, newest first, with who filed them. */
+async function getRecentReports(spotIds: string[]): Promise<Map<string, ReportWithProfile[]>> {
+  const rows = await db()`
+    select r.id, r.spot_id, r.user_id, r.status, r.created_at,
+           case when p.id is null then null else json_build_object(
+             'id', p.id, 'display_name', p.display_name, 'year', p.year,
+             'major', p.major, 'avatar_color', p.avatar_color) end as profile
+    from reports r
+    left join profiles p on p.id = r.user_id
+    where r.spot_id = any(${spotIds}) and r.created_at >= now() - interval '1 hour'
+    order by r.created_at desc`;
+  const bySpot = new Map<string, ReportWithProfile[]>();
+  for (const row of rows) {
+    const report = { ...row, created_at: toISO(row.created_at) } as ReportWithProfile;
+    bySpot.set(report.spot_id, [...(bySpot.get(report.spot_id) ?? []), report]);
+  }
+  return bySpot;
+}
+
+async function addReports(spots: SpotRow[]): Promise<SpotComputed[]> {
+  if (spots.length === 0) return [];
+  const reports = await getRecentReports(spots.map((s) => s.id));
+  return spots.map((s) => withReports(s, reports.get(s.id) ?? []));
 }
 
 /**
@@ -51,45 +69,17 @@ function logFallback(where: string, reason: string) {
  *
  * `live` is false when the database gave us no spots and the built-in list is
  * being shown instead; reports, saving and booking cannot work in that state.
- *
- * The public reads do not retry. The client's default retries hold the page for
- * seven seconds when the database is gone, and there is a list to show instead.
  */
 export async function getSpotsComputed(): Promise<{ spots: SpotComputed[]; live: boolean }> {
-  const supabase = await createClient();
-  const cutoff = new Date(Date.now() - RECENT_WINDOW_HOURS * 60 * 60 * 1000).toISOString();
-  const [{ data: spots, error }, { data: reports }] = await Promise.all([
-    supabase.from("spots").select("*").order("walk_min", { ascending: true }).retry(false),
-    supabase
-      .from("reports")
-      .select("id, spot_id, user_id, status, created_at, profile:profiles(*)")
-      .gte("created_at", cutoff)
-      .order("created_at", { ascending: false })
-      .retry(false),
-  ]);
-  if (!spots || spots.length === 0) {
-    logFallback("spots", error?.message ?? "the spots table is empty");
+  try {
+    const spots = (await db()`select * from spots order by walk_min`) as SpotRow[];
+    if (spots.length === 0) throw new Error("the spots table is empty");
+    return { spots: await addReports(spots), live: true };
+  } catch (error) {
+    logFallback("spots", error);
     const builtIn = CAMPUS_SPOTS.map(withoutReports).sort((a, b) => a.walk_min - b.walk_min);
     return { spots: builtIn, live: false };
   }
-  const reportsBySpot = new Map<string, ReportWithProfile[]>();
-  for (const r of (reports ?? []) as unknown as ReportWithProfile[]) {
-    const arr = reportsBySpot.get(r.spot_id) ?? [];
-    arr.push(r);
-    reportsBySpot.set(r.spot_id, arr);
-  }
-  const computed = spots.map((s) => {
-    const all = reportsBySpot.get(s.id) ?? [];
-    const { occPct, recent } = computeOccupancy(all);
-    return {
-      ...castSpot(s as RawSpot),
-      occPct,
-      reportCount: recent.length,
-      lastReport: all[0] ?? null,
-      recentReports: all.slice(0, 5),
-    } as SpotComputed;
-  });
-  return { spots: computed, live: true };
 }
 
 export async function getSpotComputed(id: string): Promise<{
@@ -97,80 +87,73 @@ export async function getSpotComputed(id: string): Promise<{
   rooms: RoomRow[];
   live: boolean;
 } | null> {
-  const supabase = await createClient();
-  const cutoff = new Date(Date.now() - RECENT_WINDOW_HOURS * 60 * 60 * 1000).toISOString();
-  const [{ data: spot, error }, { data: rooms }, { data: reports }] = await Promise.all([
-    supabase.from("spots").select("*").eq("id", id).maybeSingle().retry(false),
-    supabase.from("rooms").select("*").eq("spot_id", id).order("name").retry(false),
-    supabase
-      .from("reports")
-      .select("id, spot_id, user_id, status, created_at, profile:profiles(*)")
-      .eq("spot_id", id)
-      .gte("created_at", cutoff)
-      .order("created_at", { ascending: false })
-      .retry(false),
-  ]);
-  if (!spot) {
+  try {
+    const [spots, rooms] = await Promise.all([
+      db()`select * from spots where id = ${id}`,
+      db()`select id, spot_id, name, floor, capacity from rooms where spot_id = ${id} order by name`,
+    ]);
+    const [spot] = await addReports(spots as SpotRow[]);
+    return spot ? { spot, rooms: rooms as RoomRow[], live: true } : null;
+  } catch (error) {
     const builtIn = CAMPUS_SPOTS.find((s) => s.id === id);
     if (!builtIn) return null;
-    logFallback(`spot ${id}`, error?.message ?? "not in the spots table");
+    logFallback(`spot ${id}`, error);
     return {
       spot: withoutReports(builtIn),
       rooms: CAMPUS_ROOMS.filter((r) => r.spot_id === id),
       live: false,
     };
   }
-  const all = (reports ?? []) as unknown as ReportWithProfile[];
-  const { occPct, recent } = computeOccupancy(all);
-  return {
-    spot: {
-      ...castSpot(spot as RawSpot),
-      occPct,
-      reportCount: recent.length,
-      lastReport: all[0] ?? null,
-      recentReports: all.slice(0, 6),
-    },
-    rooms: (rooms ?? []) as RoomRow[],
-    live: true,
-  };
+}
+
+/** When a spot's rooms are already taken, from now on. Says nothing about by whom. */
+export async function getBusyPeriods(spotId: string): Promise<BusyPeriod[]> {
+  const rows = await db()`
+    select room_id, starts_at, ends_at from bookings
+    where spot_id = ${spotId} and status = 'upcoming' and ends_at > now()`;
+  return rows.map((r) => ({ room_id: r.room_id, starts_at: toISO(r.starts_at), ends_at: toISO(r.ends_at) }));
 }
 
 /** Counts of unique users who reported in the last hour (for greeting). */
 export async function getActiveReporterCount(): Promise<number> {
-  const supabase = await createClient();
-  const cutoff = new Date(Date.now() - RECENT_WINDOW_HOURS * 60 * 60 * 1000).toISOString();
-  const { data } = await supabase
-    .from("reports")
-    .select("user_id")
-    .gte("created_at", cutoff)
-    .retry(false);
-  if (!data) return 0;
-  return new Set(data.map((r) => r.user_id)).size;
+  try {
+    const [row] = await db()`
+      select count(distinct coalesce(user_id, id))::int as count from reports
+      where created_at >= now() - interval '1 hour'`;
+    return row!.count;
+  } catch {
+    return 0; // getSpotsComputed logs the outage and the page says so.
+  }
 }
 
-export async function getMyProfile(): Promise<ProfileRow | null> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return null;
-  const { data } = await supabase.from("profiles").select("*").eq("id", user.id).maybeSingle();
-  return (data ?? null) as ProfileRow | null;
+/** The person's profile, created from their email address the first time they sign in. */
+export async function ensureProfile(user: CurrentUser): Promise<ProfileRow> {
+  const name = user.email.split("@")[0]!;
+  await db()`insert into profiles (id, display_name) values (${user.id}, ${name}) on conflict (id) do nothing`;
+  const [profile] = await db()`
+    select id, display_name, year, major, avatar_color from profiles where id = ${user.id}`;
+  return profile as ProfileRow;
 }
+
+/** Null when signed out, and also when the database is down, so the map still opens. */
+export const getMyProfile = cache(async (): Promise<ProfileRow | null> => {
+  const user = await getCurrentUser();
+  if (!user) return null;
+  try {
+    return await ensureProfile(user);
+  } catch (error) {
+    console.error("[profile] could not be read:", error);
+    return null;
+  }
+});
 
 export async function getMyReportCount(): Promise<number> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getCurrentUser();
   if (!user) return 0;
-  const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-  const { count } = await supabase
-    .from("reports")
-    .select("*", { count: "exact", head: true })
-    .eq("user_id", user.id)
-    .gte("created_at", cutoff);
-  return count ?? 0;
+  const [row] = await db()`
+    select count(*)::int as count from reports
+    where user_id = ${user.id} and created_at >= now() - interval '7 days'`;
+  return row!.count;
 }
 
 export type BookingWithSpot = {
@@ -183,72 +166,38 @@ export type BookingWithSpot = {
 };
 
 export async function getMyBookings(): Promise<BookingWithSpot[]> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getCurrentUser();
   if (!user) return [];
-  const { data } = await supabase
-    .from("bookings")
-    .select(
-      `id, starts_at, duration_min, status,
-       spot:spots!inner(id, name, initial, walk_min),
-       room:rooms!inner(id, name, floor, capacity)`,
-    )
-    .eq("user_id", user.id)
-    .order("starts_at", { ascending: false });
-  return (data ?? []) as unknown as BookingWithSpot[];
+  const rows = await db()`
+    select b.id, b.starts_at, b.status,
+           (extract(epoch from b.ends_at - b.starts_at) / 60)::int as duration_min,
+           json_build_object('id', s.id, 'name', s.name, 'initial', s.initial, 'walk_min', s.walk_min) as spot,
+           json_build_object('id', r.id, 'name', r.name, 'floor', r.floor, 'capacity', r.capacity) as room
+    from bookings b
+    join spots s on s.id = b.spot_id
+    join rooms r on r.id = b.room_id
+    where b.user_id = ${user.id}
+    order by b.starts_at desc`;
+  return rows.map((b) => ({ ...b, starts_at: toISO(b.starts_at) }) as BookingWithSpot);
 }
 
 export async function getMySavedSpots(): Promise<SpotComputed[]> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getCurrentUser();
   if (!user) return [];
-  const cutoff = new Date(Date.now() - RECENT_WINDOW_HOURS * 60 * 60 * 1000).toISOString();
-  const { data: rows } = await supabase
-    .from("saved_spots")
-    .select("spot:spots!inner(*)")
-    .eq("user_id", user.id);
-  const spots = ((rows ?? []) as unknown as { spot: RawSpot }[]).map((r) => r.spot);
-  if (spots.length === 0) return [];
-  const { data: reports } = await supabase
-    .from("reports")
-    .select("id, spot_id, user_id, status, created_at, profile:profiles(*)")
-    .in(
-      "spot_id",
-      spots.map((s) => s.id),
-    )
-    .gte("created_at", cutoff)
-    .order("created_at", { ascending: false });
-  const byId = new Map<string, ReportWithProfile[]>();
-  for (const r of (reports ?? []) as unknown as ReportWithProfile[]) {
-    const arr = byId.get(r.spot_id) ?? [];
-    arr.push(r);
-    byId.set(r.spot_id, arr);
+  const spots = await db()`
+    select s.* from saved_spots v join spots s on s.id = v.spot_id
+    where v.user_id = ${user.id}
+    order by v.created_at desc`;
+  return addReports(spots as SpotRow[]);
+}
+
+export async function isSpotSaved(spotId: string): Promise<boolean> {
+  const user = await getCurrentUser();
+  if (!user) return false;
+  try {
+    const rows = await db()`select 1 from saved_spots where user_id = ${user.id} and spot_id = ${spotId}`;
+    return rows.length > 0;
+  } catch {
+    return false; // getSpotComputed logs the outage and the heart is hidden.
   }
-  return spots.map((s) => {
-    const all = byId.get(s.id) ?? [];
-    const { occPct, recent } = computeOccupancy(all);
-    return {
-      ...castSpot(s),
-      occPct,
-      reportCount: recent.length,
-      lastReport: all[0] ?? null,
-      recentReports: all.slice(0, 5),
-    } as SpotComputed;
-  });
 }
-
-export async function getMySavedSpotIds(): Promise<Set<string>> {
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) return new Set();
-  const { data } = await supabase.from("saved_spots").select("spot_id").eq("user_id", user.id);
-  return new Set((data ?? []).map((r) => r.spot_id));
-}
-
-export type { ReportRow, ReportStatus };

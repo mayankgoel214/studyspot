@@ -1,7 +1,7 @@
 import type { RoomRow, SpotRow } from "@/lib/domain";
 
 /**
- * The same buildings and rooms as supabase/seed.sql, shipped with the app.
+ * The same buildings and rooms as db/seed.sql, shipped with the app.
  *
  * Used only when the database cannot supply them. The database has been deleted
  * once already, and the site then showed "0 spots" with no error anywhere. The

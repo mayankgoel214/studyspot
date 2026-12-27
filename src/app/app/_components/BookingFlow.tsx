@@ -4,36 +4,55 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { Icons } from "@/lib/icons";
-import { TIME_SLOTS, type RoomRow, type SpotComputed } from "@/lib/domain";
+import {
+  formatDay,
+  overlaps,
+  type BookingSlot,
+  type BusyPeriod,
+  type RoomRow,
+  type SpotComputed,
+} from "@/lib/domain";
 import { createBooking } from "../actions";
 
 type Step = "room" | "time" | "confirm";
 const ORDER: Step[] = ["room", "time", "confirm"];
+const DURATIONS = [30, 60, 90, 120];
+const SHORTEST = DURATIONS[0]!;
 
 export function BookingFlow({
   spot,
   rooms,
+  slots,
+  busy,
 }: {
   spot: SpotComputed;
   rooms: RoomRow[];
+  slots: BookingSlot[];
+  busy: BusyPeriod[];
 }) {
   const router = useRouter();
   const [step, setStep] = useState<Step>("room");
   const [roomId, setRoomId] = useState<string | null>(rooms[0]?.id ?? null);
-  const [time, setTime] = useState<string | null>(null);
+  const [time, setTime] = useState<BookingSlot | null>(null);
   const [duration, setDuration] = useState<number>(60);
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
   const room = rooms.find((r) => r.id === roomId) ?? null;
+  const day = slots[0] ? formatDay(slots[0].startsAt) : "";
+
+  function isFree(slot: BookingSlot, minutes: number) {
+    return !busy.some((b) => b.room_id === roomId && overlaps(b, slot.startsAt, minutes));
+  }
 
   function pickRoom(id: string) {
     setRoomId(id);
     setTimeout(() => setStep("time"), 150);
   }
 
-  function pickTime(t: string) {
-    setTime(t);
+  function pickTime(slot: BookingSlot) {
+    setTime(slot);
+    if (!isFree(slot, duration)) setDuration(SHORTEST);
     setTimeout(() => setStep("confirm"), 150);
   }
 
@@ -43,7 +62,7 @@ export function BookingFlow({
     const fd = new FormData();
     fd.set("spot_id", spot.id);
     fd.set("room_id", roomId);
-    fd.set("time_slot", time);
+    fd.set("starts_at", time.startsAt);
     fd.set("duration_min", String(duration));
     startTransition(async () => {
       const res = await createBooking(fd);
@@ -142,25 +161,28 @@ export function BookingFlow({
               className="text-[24px] leading-tight text-bark-900 mb-3.5 tracking-tight"
               style={{ fontFamily: "var(--font-display)" }}
             >
-              When works <em className="text-bark-700">for you?</em>
+              When works <em className="text-bark-700">{day.toLowerCase()}?</em>
             </div>
             <div className="grid grid-cols-3 gap-2">
-              {TIME_SLOTS.map((slot) => (
-                <button
-                  key={slot.t}
-                  disabled={!slot.available}
-                  onClick={() => pickTime(slot.t)}
-                  className={`py-3.5 rounded-[14px] border text-[13px] font-semibold transition active:scale-[0.98] ${
-                    time === slot.t
-                      ? "border-bark-900 bg-bark-900 text-cream-50"
-                      : slot.available
-                        ? "bg-white border-line text-bark-800 hover:border-bark-300"
-                        : "bg-cream-100 border-line text-bark-400 cursor-not-allowed opacity-60"
-                  }`}
-                >
-                  {slot.t}
-                </button>
-              ))}
+              {slots.map((slot) => {
+                const free = isFree(slot, SHORTEST);
+                return (
+                  <button
+                    key={slot.startsAt}
+                    disabled={!free}
+                    onClick={() => pickTime(slot)}
+                    className={`py-3.5 rounded-[14px] border text-[13px] font-semibold transition active:scale-[0.98] ${
+                      time?.startsAt === slot.startsAt
+                        ? "border-bark-900 bg-bark-900 text-cream-50"
+                        : free
+                          ? "bg-white border-line text-bark-800 hover:border-bark-300"
+                          : "bg-cream-100 border-line text-bark-400 cursor-not-allowed opacity-60"
+                    }`}
+                  >
+                    {slot.label}
+                  </button>
+                );
+              })}
             </div>
           </>
         )}
@@ -172,11 +194,12 @@ export function BookingFlow({
               Duration
             </h3>
             <div className="flex gap-2">
-              {[30, 60, 90, 120].map((d) => (
+              {DURATIONS.map((d) => (
                 <button
                   key={d}
+                  disabled={time !== null && !isFree(time, d)}
                   onClick={() => setDuration(d)}
-                  className={`flex-1 py-3 rounded-xl border text-[13px] font-medium transition ${
+                  className={`disabled:opacity-40 disabled:cursor-not-allowed flex-1 py-3 rounded-xl border text-[13px] font-medium transition ${
                     duration === d
                       ? "bg-bark-900 border-bark-900 text-cream-50"
                       : "bg-white border-line text-bark-700"
@@ -190,8 +213,8 @@ export function BookingFlow({
               {[
                 ["Spot", spot.name],
                 ["Room", room?.name ?? ""],
-                ["Date", "Today"],
-                ["Start", time ?? ""],
+                ["Date", day],
+                ["Start", time?.label ?? ""],
                 ["Duration", `${duration} minutes`],
               ].map(([k, v], i) => (
                 <div

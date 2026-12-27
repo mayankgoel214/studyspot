@@ -15,6 +15,9 @@
 
 const WINDOW_MS = 60 * 60 * 1000;
 const REPORTS_PER_VISITOR_PER_HOUR = 20;
+// Campus wifi can put many students behind one address, so this is loose. The
+// auth service has its own limits; this keeps a script from mailing strangers.
+const CODES_PER_VISITOR_PER_HOUR = 20;
 
 interface Bucket {
   count: number;
@@ -36,16 +39,24 @@ function evictExpired(now: number): void {
 }
 
 export function checkReportLimit(visitorKey: string): RateLimitResult {
+  return check(`report:${visitorKey}`, REPORTS_PER_VISITOR_PER_HOUR);
+}
+
+export function checkCodeLimit(visitorKey: string): RateLimitResult {
+  return check(`code:${visitorKey}`, CODES_PER_VISITOR_PER_HOUR);
+}
+
+function check(key: string, limit: number): RateLimitResult {
   const now = Date.now();
   evictExpired(now);
 
-  const bucket = visitors.get(visitorKey);
+  const bucket = visitors.get(key);
   if (!bucket || now - bucket.windowStartedAt > WINDOW_MS) {
-    visitors.set(visitorKey, { count: 1, windowStartedAt: now });
-    return { allowed: true, remaining: REPORTS_PER_VISITOR_PER_HOUR - 1 };
+    visitors.set(key, { count: 1, windowStartedAt: now });
+    return { allowed: true, remaining: limit - 1 };
   }
 
-  if (bucket.count >= REPORTS_PER_VISITOR_PER_HOUR) {
+  if (bucket.count >= limit) {
     return {
       allowed: false,
       remaining: 0,
@@ -54,7 +65,7 @@ export function checkReportLimit(visitorKey: string): RateLimitResult {
   }
 
   bucket.count += 1;
-  return { allowed: true, remaining: REPORTS_PER_VISITOR_PER_HOUR - bucket.count };
+  return { allowed: true, remaining: limit - bucket.count };
 }
 
 /**

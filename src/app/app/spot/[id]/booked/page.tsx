@@ -1,8 +1,8 @@
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { createClient } from "@/lib/supabase/server";
+import { getMyBookings } from "@/lib/queries";
 import { Icons } from "@/lib/icons";
-import { formatHHMMAmPm } from "@/lib/domain";
+import { formatDay, formatHHMMAmPm } from "@/lib/domain";
 
 export default async function BookedPage({
   params,
@@ -14,29 +14,8 @@ export default async function BookedPage({
   const [{ id: spotId }, { id: bookingId }] = await Promise.all([params, searchParams]);
   if (!bookingId) redirect(`/app/spot/${spotId}`);
 
-  const supabase = await createClient();
-  const { data: { user } } = await supabase.auth.getUser();
-  if (!user) redirect("/sign-in");
-
-  const { data: booking } = await supabase
-    .from("bookings")
-    .select(
-      `id, starts_at, duration_min,
-       spot:spots!inner(id, name, walk_min),
-       room:rooms!inner(id, name, floor)`,
-    )
-    .eq("id", bookingId)
-    .eq("user_id", user.id)
-    .maybeSingle();
-  if (!booking) notFound();
-
-  const b = booking as unknown as {
-    id: string;
-    starts_at: string;
-    duration_min: number;
-    spot: { id: string; name: string; walk_min: number };
-    room: { id: string; name: string; floor: string };
-  };
+  const b = (await getMyBookings()).find((booking) => booking.id === bookingId);
+  if (!b) notFound();
 
   return (
     <div
@@ -81,7 +60,7 @@ export default async function BookedPage({
         >
           <Row k="Spot" v={b.spot.name} big />
           <Row k="Room" v={b.room.name} />
-          <Row k="When" v={`Today, ${formatHHMMAmPm(b.starts_at)}`} />
+          <Row k="When" v={`${formatDay(b.starts_at)}, ${formatHHMMAmPm(b.starts_at)}`} />
           <Row k="Length" v={`${b.duration_min} min`} />
           <Row k="Walk time" v={`${b.spot.walk_min} min from where you are`} />
         </div>

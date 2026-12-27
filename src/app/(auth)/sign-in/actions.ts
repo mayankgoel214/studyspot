@@ -1,55 +1,67 @@
 "use server";
 
 import { headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { getAuth, safeNext } from "@/lib/auth";
+import { checkCodeLimit, visitorKeyFrom } from "@/lib/rate-limit";
+import { ensureProfile } from "@/lib/queries";
 
-const Schema = z.object({
-  email: z.string().email("That doesn't look like a valid email."),
-  next: z.string().optional(),
-});
+const EmailSchema = z.email("That doesn't look like a valid email.");
+const CodeSchema = z.string().trim().regex(/^\d{6}$/, "Enter the 6-digit code from the email.");
+
+const UNAVAILABLE = "Sign-in is unavailable right now. You can still browse the map.";
 
 export type SignInState =
-  | { status: "idle" }
-  | { status: "sent"; email: string }
-  | { status: "error"; message: string };
+  | { step: "email"; error?: string }
+  | { step: "code"; email: string; error?: string };
 
-export async function sendMagicLink(
-  _prev: SignInState,
-  formData: FormData,
-): Promise<SignInState> {
-  const parsed = Schema.safeParse({
-    email: formData.get("email"),
-    next: formData.get("next") ?? undefined,
-  });
-  if (!parsed.success) {
-    return { status: "error", message: parsed.error.issues[0]!.message };
+export async function sendCode(_prev: SignInState, formData: FormData): Promise<SignInState> {
+  const parsed = EmailSchema.safeParse(formData.get("email"));
+  if (!parsed.success) return { step: "email", error: parsed.error.issues[0]!.message };
+
+  const auth = getAuth();
+  if (!auth) return { step: "email", error: UNAVAILABLE };
+
+  if (!checkCodeLimit(visitorKeyFrom(await headers())).allowed) {
+    return { step: "email", error: "That is a lot of codes. Try again in an hour." };
   }
 
-  const { email, next } = parsed.data;
-  const supabase = await createClient();
-  const h = await headers();
-  const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3000";
-  const proto = h.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
-  const origin = `${proto}://${host}`;
-  const redirectTo = new URL("/auth/callback", origin);
-  if (next) redirectTo.searchParams.set("next", next);
-
-  const { error } = await supabase.auth.signInWithOtp({
-    email,
-    options: {
-      emailRedirectTo: redirectTo.toString(),
-      shouldCreateUser: true,
-    },
-  });
-
+  const email = parsed.data.toLowerCase();
+  const { error } = await auth.emailOtp.sendVerificationOtp({ email, type: "sign-in" });
   if (error) {
-    // A connection failure reads as "fetch failed", which helps nobody.
-    const unreachable = error.name === "AuthRetryableFetchError";
+    console.error(`[sign-in] could not send a code: ${error.code ?? error.status} ${error.message}`);
+    return { step: "email", error: UNAVAILABLE };
+  }
+  return { step: "code", email };
+}
+
+export async function verifyCode(_prev: SignInState, formData: FormData): Promise<SignInState> {
+  const email = EmailSchema.safeParse(formData.get("email"));
+  if (!email.success) return { step: "email", error: email.error.issues[0]!.message };
+
+  const code = CodeSchema.safeParse(formData.get("code"));
+  if (!code.success) return { step: "code", email: email.data, error: code.error.issues[0]!.message };
+
+  const auth = getAuth();
+  if (!auth) return { step: "email", error: UNAVAILABLE };
+
+  const { data, error } = await auth.signIn.emailOtp({ email: email.data, otp: code.data });
+  if (error || !data) {
+    // 400 is a wrong or expired code, 403 is too many tries at one.
+    const wrongCode = error?.status === 400 || error?.status === 403;
+    if (!wrongCode) console.error(`[sign-in] could not check a code: ${error?.code} ${error?.message}`);
     return {
-      status: "error",
-      message: unreachable ? "Sign-in is unavailable right now. You can still browse the map." : error.message,
+      step: "code",
+      email: email.data,
+      error: wrongCode
+        ? "That code is wrong or has expired. Check the email, or ask for a new one."
+        : "We couldn't check that code. Ask for a new one and try again.",
     };
   }
-  return { status: "sent", email };
+
+  const next = safeNext(formData.get("next")?.toString());
+  const profile = await ensureProfile(data.user);
+  const complete = profile.year && profile.major;
+  redirect(complete ? next : `/onboarding?next=${encodeURIComponent(next)}`);
 }

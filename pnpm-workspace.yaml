@@ -1,3 +1,7 @@
 ignoredBuiltDependencies:
   - sharp
   - unrs-resolver
+overrides:
+  # @neon/auth and better-auth otherwise resolve to two copies of this, and the
+  # auth client loses its types.
+  better-call: 1.4.6

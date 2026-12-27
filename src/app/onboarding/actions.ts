@@ -2,7 +2,8 @@
 
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { getCurrentUser, safeNext } from "@/lib/auth";
+import { db } from "@/lib/db";
 
 const PALETTE = [
   "#6f9b6c",
@@ -40,30 +41,27 @@ export async function completeOnboarding(
   if (!parsed.success) {
     return { status: "error", message: parsed.error.issues[0]!.message };
   }
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getCurrentUser();
   if (!user) return { status: "error", message: "Not signed in." };
 
   const color =
     PALETTE[Math.abs(hash(user.id)) % PALETTE.length] ?? PALETTE[0]!;
 
-  const { error } = await supabase
-    .from("profiles")
-    .upsert(
-      {
-        id: user.id,
-        display_name: parsed.data.display_name,
-        year: parsed.data.year,
-        major: parsed.data.major,
-        avatar_color: color,
-      },
-      { onConflict: "id" },
-    );
-
-  if (error) return { status: "error", message: error.message };
-  redirect(parsed.data.next || "/app");
+  const { display_name, year, major } = parsed.data;
+  try {
+    await db()`
+      insert into profiles (id, display_name, year, major, avatar_color)
+      values (${user.id}, ${display_name}, ${year}, ${major}, ${color})
+      on conflict (id) do update set
+        display_name = excluded.display_name,
+        year = excluded.year,
+        major = excluded.major,
+        avatar_color = excluded.avatar_color`;
+  } catch (error) {
+    console.error("[onboarding] profile not saved:", error);
+    return { status: "error", message: "That didn't save. Try again in a moment." };
+  }
+  redirect(safeNext(parsed.data.next));
 }
 
 function hash(s: string): number {

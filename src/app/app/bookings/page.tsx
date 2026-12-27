@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { getMyBookings } from "@/lib/queries";
 import { TabBar } from "@/components/TabBar";
-import { formatHHMMAmPm } from "@/lib/domain";
+import { formatDay, formatHHMMAmPm } from "@/lib/domain";
 
 export default async function BookingsPage() {
   const all = await getMyBookings();
@@ -67,7 +67,7 @@ function BookingCard({
   variant: "upcoming" | "past";
 }) {
   const startsAt = new Date(b.starts_at);
-  const dateStr = startsAt.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const dateStr = formatDay(b.starts_at);
   const timeStr = formatHHMMAmPm(b.starts_at);
   const minsToStart = Math.round((startsAt.getTime() - Date.now()) / 60000);
 

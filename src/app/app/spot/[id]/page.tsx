@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import Link from "next/link";
-import { getMySavedSpotIds, getSpotComputed } from "@/lib/queries";
+import { getSpotComputed, isSpotSaved } from "@/lib/queries";
 import { Avatar } from "@/components/Avatar";
 import { Icons } from "@/lib/icons";
 import { occClass, occLabel, relTime, statusLabel } from "@/lib/domain";
@@ -13,13 +13,12 @@ export default async function SpotDetail({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [data, savedIds] = await Promise.all([
+  const [data, isSaved] = await Promise.all([
     getSpotComputed(id),
-    getMySavedSpotIds(),
+    isSpotSaved(id),
   ]);
   if (!data) notFound();
   const { spot, rooms, live } = data;
-  const isSaved = savedIds.has(id);
 
   const cls = occClass(spot.occPct);
   const ringColor =
@@ -165,7 +164,7 @@ export default async function SpotDetail({
             <SectionH>
               Recent reports{" "}
               <span className="text-bark-400 font-medium normal-case tracking-normal text-[11px]">
-                · {spot.reportCount} in the last 30 min
+                · {spot.reportCount} in the last 45 min
               </span>
             </SectionH>
             <RecentReports spot={spot} />
@@ -281,25 +280,24 @@ function RecentReports({ spot }: { spot: import("@/lib/domain").SpotComputed }) 
     <div className="bg-white border border-line rounded-[18px] overflow-hidden">
       {spot.recentReports.map((r, i) => {
         const u = r.profile;
-        if (!u) return null;
+        const name = u?.display_name ?? "Someone on campus";
         return (
           <div
             key={r.id}
             className={`flex items-center gap-2.5 px-3.5 py-3 ${i > 0 ? "border-t border-line" : ""}`}
           >
             <Avatar
-              initial={u.display_name[0]?.toUpperCase() ?? "?"}
-              color={u.avatar_color}
+              initial={u?.display_name[0]?.toUpperCase() ?? "?"}
+              color={u?.avatar_color ?? "#a78c70"}
               size="medium"
             />
             <div className="flex-1 min-w-0">
               <div className="text-[13.5px] font-semibold text-bark-900 tracking-tight">
-                {u.display_name}
+                {name}
               </div>
               <div className="text-[11px] text-muted-fg mt-0.5">
-                {u.year ?? "Student"}
-                {u.major && ` · ${u.major}`}
-                {" · "}
+                {u && `${u.year ?? "Student"} · `}
+                {u?.major && `${u.major} · `}
                 {relTime(r.created_at)}
               </div>
             </div>

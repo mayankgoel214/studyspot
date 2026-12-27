@@ -1,4 +1,5 @@
-import { Suspense } from "react";
+import { redirect } from "next/navigation";
+import { getCurrentUser, safeNext } from "@/lib/auth";
 import { SignInForm } from "./form";
 
 export default async function SignInPage({
@@ -6,10 +7,7 @@ export default async function SignInPage({
 }: {
   searchParams: Promise<{ next?: string }>;
 }) {
-  const sp = await searchParams;
-  return (
-    <Suspense>
-      <SignInForm next={sp.next} />
-    </Suspense>
-  );
+  const next = safeNext((await searchParams).next);
+  if (await getCurrentUser()) redirect(next);
+  return <SignInForm next={next} />;
 }

@@ -1,4 +1,4 @@
-/* Domain helpers shared across the app — no React, no Supabase. */
+/* Domain helpers shared across the app — no React, no database. */
 
 export type ReportStatus = "open" | "fill" | "full";
 
@@ -36,7 +36,7 @@ export type RoomRow = {
 export type ReportRow = {
   id: string;
   spot_id: string;
-  user_id: string;
+  user_id: string | null;
   status: ReportStatus;
   created_at: string;
 };
@@ -150,41 +150,85 @@ export function spotPasses(spot: SpotComputed, filters: Set<Filter>): boolean {
   return true;
 }
 
-export const TIME_SLOTS: { t: string; available: boolean }[] = [
-  { t: "1:00 PM", available: false },
-  { t: "1:30 PM", available: false },
-  { t: "2:00 PM", available: true },
-  { t: "2:30 PM", available: true },
-  { t: "3:00 PM", available: true },
-  { t: "3:30 PM", available: true },
-  { t: "4:00 PM", available: true },
-  { t: "4:30 PM", available: true },
-  { t: "5:00 PM", available: false },
-  { t: "5:30 PM", available: true },
-  { t: "6:00 PM", available: true },
-  { t: "7:00 PM", available: true },
+/** Rooms are on campus, so every booking time is Blacksburg time, wherever the server runs. */
+const CAMPUS_TIME_ZONE = "America/New_York";
+
+const SLOT_TIMES: [hour: number, minute: number][] = [
+  [13, 0],
+  [13, 30],
+  [14, 0],
+  [14, 30],
+  [15, 0],
+  [15, 30],
+  [16, 0],
+  [16, 30],
+  [17, 0],
+  [17, 30],
+  [18, 0],
+  [19, 0],
 ];
 
-/** Convert a "3:00 PM" slot (today's date) to ISO timestamp. */
-export function slotToISO(slot: string, baseDate: Date = new Date()): string {
-  const m = slot.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)$/i);
-  if (!m) throw new Error(`Bad slot: ${slot}`);
-  let h = parseInt(m[1]!, 10);
-  const min = parseInt(m[2]!, 10);
-  const pm = m[3]!.toUpperCase() === "PM";
-  if (pm && h !== 12) h += 12;
-  if (!pm && h === 12) h = 0;
-  const d = new Date(baseDate);
-  d.setHours(h, min, 0, 0);
-  return d.toISOString();
+export type BookingSlot = { startsAt: string; label: string };
+export type BusyPeriod = { room_id: string; starts_at: string; ends_at: string };
+
+const campusParts = new Intl.DateTimeFormat("en-US", {
+  timeZone: CAMPUS_TIME_ZONE,
+  hourCycle: "h23",
+  year: "numeric",
+  month: "numeric",
+  day: "numeric",
+  hour: "numeric",
+  minute: "numeric",
+});
+
+function partsOnCampus(at: Date) {
+  const parts = Object.fromEntries(campusParts.formatToParts(at).map((p) => [p.type, Number(p.value)]));
+  return {
+    year: parts.year!,
+    month: parts.month!,
+    day: parts.day!,
+    hour: parts.hour!,
+    minute: parts.minute!,
+  };
+}
+
+/** The instant at which campus clocks read the given time, `dayOffset` days after `now`. */
+function campusTime(now: Date, dayOffset: number, hour: number, minute: number): Date {
+  const today = partsOnCampus(now);
+  const wanted = Date.UTC(today.year, today.month - 1, today.day + dayOffset, hour, minute);
+  const shown = partsOnCampus(new Date(wanted));
+  const offset = Date.UTC(shown.year, shown.month - 1, shown.day, shown.hour, shown.minute) - wanted;
+  return new Date(wanted - offset);
+}
+
+/** Start times that can still be booked today, or tomorrow's once today's have all passed. */
+export function bookingSlots(now: Date = new Date()): BookingSlot[] {
+  for (const dayOffset of [0, 1]) {
+    const slots = SLOT_TIMES.map(([h, m]) => campusTime(now, dayOffset, h, m)).filter((t) => t > now);
+    if (slots.length > 0) {
+      return slots.map((t) => ({ startsAt: t.toISOString(), label: formatHHMMAmPm(t.toISOString()) }));
+    }
+  }
+  return [];
+}
+
+export function overlaps(busy: BusyPeriod, startsAt: string, durationMin: number): boolean {
+  const start = new Date(startsAt).getTime();
+  const end = start + durationMin * 60_000;
+  return start < new Date(busy.ends_at).getTime() && end > new Date(busy.starts_at).getTime();
 }
 
 export function formatHHMMAmPm(iso: string): string {
-  const d = new Date(iso);
-  let h = d.getHours();
-  const m = d.getMinutes();
-  const ampm = h >= 12 ? "PM" : "AM";
-  h = h % 12 || 12;
-  const mm = m.toString().padStart(2, "0");
-  return `${h}:${mm} ${ampm}`;
+  return new Date(iso)
+    .toLocaleTimeString("en-US", { timeZone: CAMPUS_TIME_ZONE, hour: "numeric", minute: "2-digit" })
+    .replace(/\s/g, " ");
+}
+
+/** "Today", "Tomorrow" or a date such as "Jan 12", by the campus calendar. */
+export function formatDay(iso: string, now: Date = new Date()): string {
+  const day = (at: Date) => at.toLocaleDateString("en-US", { timeZone: CAMPUS_TIME_ZONE, month: "short", day: "numeric" });
+  const shown = day(new Date(iso));
+  if (shown === day(now)) return "Today";
+  if (shown === day(campusTime(now, 1, 12, 0))) return "Tomorrow";
+  return shown;
 }

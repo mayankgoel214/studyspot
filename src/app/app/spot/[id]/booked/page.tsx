@@ -45,10 +45,11 @@ export default async function BookedPage({
           className="text-[36px] leading-[1.05] tracking-tight text-bark-900"
           style={{ fontFamily: "var(--font-display)" }}
         >
-          You&rsquo;re <em className="text-bark-700">all set.</em>
+          Your plan is <em className="text-bark-700">saved.</em>
         </h1>
         <p className="text-[14px] text-muted-fg mt-2.5 leading-relaxed">
-          Walk over when you&rsquo;re ready — we&rsquo;ve held the room for you.
+          Other StudySpot users will see this time as taken. It doesn&rsquo;t reserve the room with
+          Virginia Tech, so someone else may be using it.
         </p>
 
         <div

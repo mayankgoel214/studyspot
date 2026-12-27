@@ -190,6 +190,9 @@ export function BookingFlow({
         {step === "confirm" && (
           <>
             <RoomReview room={room} spotName={spot.name} />
+            <p className="mt-3 text-[12px] text-muted-fg leading-relaxed">
+              This saves your time in StudySpot. It doesn&rsquo;t reserve the room with Virginia Tech.
+            </p>
             <h3 className="mt-6 mb-3 text-[12px] uppercase tracking-wider text-muted-fg font-semibold">
               Duration
             </h3>

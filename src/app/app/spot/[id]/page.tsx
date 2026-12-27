@@ -18,7 +18,7 @@ export default async function SpotDetail({
     getMySavedSpotIds(),
   ]);
   if (!data) notFound();
-  const { spot, rooms } = data;
+  const { spot, rooms, live } = data;
   const isSaved = savedIds.has(id);
 
   const cls = occClass(spot.occPct);
@@ -45,7 +45,7 @@ export default async function SpotDetail({
         <Icons.ArrowLeft width={18} height={18} />
       </Link>
       <div className="absolute top-[60px] right-[18px] flex gap-2 z-20">
-        <SaveButton spotId={spot.id} initialSaved={isSaved} />
+        {live && <SaveButton spotId={spot.id} initialSaved={isSaved} />}
       </div>
 
       {/* Hero */}
@@ -111,7 +111,9 @@ export default async function SpotDetail({
                 reading. What is actually known is how many people reported.
               */}
               {spot.reportCount === 0
-                ? "Nobody has reported recently"
+                ? live
+                  ? "Nobody has reported recently"
+                  : "Live reports unavailable"
                 : `${spot.reportCount} report${spot.reportCount === 1 ? "" : "s"} in the last 45 min`}
             </div>
           </div>
@@ -134,7 +136,12 @@ export default async function SpotDetail({
 
         <div className="grid grid-cols-3 gap-2 mt-5 bg-cream-100 rounded-[18px] p-3.5">
           <Stat value={String(spot.walk_min)} label="walk" suffix="min" />
-          <Stat value={`${spot.occPct}`} label={occLabel(spot.occPct)} suffix="%" border />
+          <Stat
+            value={spot.occPct === null ? "—" : String(spot.occPct)}
+            label={occLabel(spot.occPct)}
+            suffix={spot.occPct === null ? undefined : "%"}
+            border
+          />
           <Stat
             value={String(rooms.length)}
             label={rooms.length === 1 ? "room" : "rooms"}
@@ -145,15 +152,25 @@ export default async function SpotDetail({
         <p className="mt-4 text-[13.5px] leading-relaxed text-bark-700">{spot.description}</p>
 
         <SectionH>How busy is it right now?</SectionH>
-        <ReportButtons spotId={spot.id} />
+        {live ? (
+          <ReportButtons spotId={spot.id} />
+        ) : (
+          <div className="bg-white border border-line rounded-[18px] p-5 text-center text-muted-fg text-[12.5px]">
+            Live reports and room booking are unavailable right now. The building details below still apply.
+          </div>
+        )}
 
-        <SectionH>
-          Recent reports{" "}
-          <span className="text-bark-400 font-medium normal-case tracking-normal text-[11px]">
-            · {spot.reportCount} in the last 30 min
-          </span>
-        </SectionH>
-        <RecentReports spot={spot} />
+        {live && (
+          <>
+            <SectionH>
+              Recent reports{" "}
+              <span className="text-bark-400 font-medium normal-case tracking-normal text-[11px]">
+                · {spot.reportCount} in the last 30 min
+              </span>
+            </SectionH>
+            <RecentReports spot={spot} />
+          </>
+        )}
 
         <SectionH>Amenities</SectionH>
         <div className="grid grid-cols-2 gap-2.5">
@@ -190,29 +207,31 @@ export default async function SpotDetail({
           </span>
         </div>
 
-        <div className="sticky bottom-0 -mx-[22px] px-[22px] pt-4 pb-7 mt-5 bg-gradient-to-b from-transparent to-cream-50">
-          {spot.has_group_rooms && rooms.length > 0 ? (
-            <Link
-              href={`/app/spot/${spot.id}/book`}
-              className="flex items-center justify-between bg-bark-900 text-cream-50 rounded-[18px] px-5 py-4 text-[15px] font-semibold hover:bg-bark-800 active:scale-[0.99] transition shadow-[0_8px_24px_-10px_rgba(46,28,10,0.4)]"
-            >
-              Book a group room
-              <span className="h-[30px] w-[30px] rounded-full bg-white/10 grid place-items-center">
-                <Icons.ArrowRight width={14} height={14} />
-              </span>
-            </Link>
-          ) : (
-            <button
-              disabled
-              className="w-full flex items-center justify-between bg-transparent border border-bark-900 text-bark-900 rounded-[18px] px-5 py-4 text-[15px] font-semibold opacity-90"
-            >
-              <span>No bookable rooms here</span>
-              <span className="h-[30px] w-[30px] rounded-full bg-cream-200 grid place-items-center">
-                <Icons.ArrowRight width={14} height={14} />
-              </span>
-            </button>
-          )}
-        </div>
+        {live && (
+          <div className="sticky bottom-0 -mx-[22px] px-[22px] pt-4 pb-7 mt-5 bg-gradient-to-b from-transparent to-cream-50">
+            {spot.has_group_rooms && rooms.length > 0 ? (
+              <Link
+                href={`/app/spot/${spot.id}/book`}
+                className="flex items-center justify-between bg-bark-900 text-cream-50 rounded-[18px] px-5 py-4 text-[15px] font-semibold hover:bg-bark-800 active:scale-[0.99] transition shadow-[0_8px_24px_-10px_rgba(46,28,10,0.4)]"
+              >
+                Book a group room
+                <span className="h-[30px] w-[30px] rounded-full bg-white/10 grid place-items-center">
+                  <Icons.ArrowRight width={14} height={14} />
+                </span>
+              </Link>
+            ) : (
+              <button
+                disabled
+                className="w-full flex items-center justify-between bg-cream-50 border border-bark-900 text-bark-900 rounded-[18px] px-5 py-4 text-[15px] font-semibold"
+              >
+                <span>No bookable rooms here</span>
+                <span className="h-[30px] w-[30px] rounded-full bg-cream-200 grid place-items-center">
+                  <Icons.ArrowRight width={14} height={14} />
+                </span>
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

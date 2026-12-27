@@ -22,12 +22,14 @@ const FILTER_ORDER: Filter[] = ["all", "quiet", "outlets", "wifi", "open"];
 export function MapListView({
   profile,
   spots,
+  live,
   reporterCount,
   initialFilters,
   initialView,
 }: {
   profile: ProfileRow | null;
   spots: SpotComputed[];
+  live: boolean;
   reporterCount: number;
   initialFilters: Filter[];
   initialView: "map" | "list";
@@ -119,7 +121,13 @@ export function MapListView({
         <div className="text-[13px] text-muted-fg tracking-tight mt-1">
           <b className="text-bark-800">{spots.length} spots</b>
           {" · "}
-          <b className="text-bark-800">{reporterCount}</b> students reporting in the last hour
+          {live ? (
+            <>
+              <b className="text-bark-800">{reporterCount}</b> students reporting in the last hour
+            </>
+          ) : (
+            "live reports are unavailable right now"
+          )}
         </div>
 
         <div className="mt-4 flex items-center bg-white border border-line rounded-2xl px-3.5 py-3 shadow-sm">
@@ -382,8 +390,9 @@ function Pin({
   onClick: () => void;
 }) {
   const cls = occClass(spot.occPct);
-  const dotColor = cls === "open" ? "var(--color-open)" : cls === "fill" ? "var(--color-fill)" : "var(--color-full)";
-  const pulseColor = cls === "open" ? "rgba(111,155,108,0.45)" : cls === "fill" ? "rgba(211,154,59,0.45)" : "rgba(196,90,74,0.45)";
+  // Unknown is grey. It used to fall through to red, which the legend calls "Full".
+  const dotColor = cls === "open" ? "var(--color-open)" : cls === "fill" ? "var(--color-fill)" : cls === "full" ? "var(--color-full)" : "var(--color-bark-300)";
+  const pulseColor = cls === "open" ? "rgba(111,155,108,0.45)" : cls === "fill" ? "rgba(211,154,59,0.45)" : cls === "full" ? "rgba(196,90,74,0.45)" : "transparent";
   return (
     <button
       data-pin
@@ -421,7 +430,7 @@ function Pin({
           className="rounded-full"
           style={{ width: 10, height: 10, background: dotColor, boxShadow: "0 0 0 3px rgba(255,255,255,0.85)" }}
         />
-        {spot.walk_min} min
+        <span className="whitespace-nowrap">{spot.walk_min} min</span>
         <span
           className="absolute left-1/2 -bottom-[5px] w-2.5 h-2.5"
           style={{

@@ -55,7 +55,7 @@ export default async function SavedPage() {
                     <div className="mt-1 text-[11px] text-muted-fg flex items-center gap-1.5">
                       <i
                         className={`h-1.5 w-1.5 rounded-full ${
-                          cls === "open" ? "bg-open" : cls === "fill" ? "bg-fill" : "bg-full"
+                          cls === "open" ? "bg-open" : cls === "fill" ? "bg-fill" : cls === "full" ? "bg-full" : "bg-bark-300"
                         }`}
                       />
                       {occLabel(s.occPct)} · {s.walk_min} min

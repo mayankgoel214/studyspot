@@ -44,7 +44,12 @@ export async function sendMagicLink(
   });
 
   if (error) {
-    return { status: "error", message: error.message };
+    // A connection failure reads as "fetch failed", which helps nobody.
+    const unreachable = error.name === "AuthRetryableFetchError";
+    return {
+      status: "error",
+      message: unreachable ? "Sign-in is unavailable right now. You can still browse the map." : error.message,
+    };
   }
   return { status: "sent", email };
 }

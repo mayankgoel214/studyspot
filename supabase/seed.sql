@@ -12,6 +12,9 @@
 -- not. An empty map that says it is empty is worth more than a full one that is
 -- lying.
 --
+-- src/lib/campus.ts holds a copy of these rows for when the database is
+-- unreachable. Change both together.
+--
 -- Safe to re-run: every insert upserts on the primary key.
 
 insert into public.spots

@@ -8,7 +8,7 @@ export default async function MapPage({
   searchParams: Promise<{ filters?: string; view?: string }>;
 }) {
   const sp = await searchParams;
-  const [profile, spots, reporterCount] = await Promise.all([
+  const [profile, { spots, live }, reporterCount] = await Promise.all([
     getMyProfile(),
     getSpotsComputed(),
     getActiveReporterCount(),
@@ -22,6 +22,7 @@ export default async function MapPage({
       <MapListView
         profile={profile}
         spots={spots}
+        live={live}
         reporterCount={reporterCount}
         initialFilters={filters}
         initialView={view}
